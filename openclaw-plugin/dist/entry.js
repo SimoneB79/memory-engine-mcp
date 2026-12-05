@@ -45,9 +45,14 @@ export default definePluginEntry({
     register(api) {
         const dbPath = process.env.MEMORY_DB_PATH ?? "/data/memory.db";
         const me = createTools(dbPath);
-        const curator = new Curator(me.__db, me.__engine, (api.config ?? {}).curator ?? {});
-        const ingestCfg = ((api.config ?? {}).ingest ?? {});
-        const semanticCfg = ((api.config ?? {}).semantic ?? {});
+        // ── Config access (fix v4.7.1) ──
+        // SDK >= 2026.12: api.pluginConfig è la config del plugin (plugins.entries.<id>.config),
+        // api.config è l'intera config del gateway. Versioni precedenti usavano api.config
+        // anche per la config del plugin: fallback mantenuto per compatibilità.
+        const pluginCfg = api.pluginConfig ?? api.config ?? {};
+        const curator = new Curator(me.__db, me.__engine, pluginCfg.curator ?? {});
+        const ingestCfg = pluginCfg.ingest ?? {};
+        const semanticCfg = pluginCfg.semantic ?? {};
         const semanticDefault = semanticCfg.default_enabled !== false;
         const ingestEnabled = ingestCfg.enabled === true;
         const retentionDays = Number(ingestCfg.retention_days ?? 7);
@@ -125,66 +130,124 @@ export default definePluginEntry({
         }
         // ── Periodic ingest + digest (flush solo se cambiato) ──
         const buffer = new Map();
-        const flushedCount = new Map(); // sid -> numero msg già scritti
-        api.on("message_received", (event) => {
+        // ── Session identity (fix v4.7.1) ──
+        // Il sessionKey arriva nel contesto dell'hook (2° arg) e/o nell'event.
+        // Dominio = sessionKey verbatim (compatibile con memory_recall_session);
+        // chiave buffer/hash = sessionKey normalizzato (separatori -> "_", niente merge su "unknown").
+        function sessionKeysOf(event, ctx) {
+            const raw = String(event?.sessionKey ?? ctx?.sessionKey ?? event?.sessionId ?? ctx?.sessionId ?? "").trim();
+            if (!raw)
+                return { sid: "", domain: "" };
+            const sid = raw.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64);
+            return { sid, domain: raw.slice(0, 128) };
+        }
+        /** Estrae il testo dell'ultima risposta assistente dall'event agent_end (SDK 2026.12:
+         *  event.messages = messaggi finali del run, content stringa o blocchi {type:'text'}). */
+        function assistantReplyOf(event) {
+            try {
+                const msgs = Array.isArray(event?.messages) ? event.messages : [];
+                for (let i = msgs.length - 1; i >= 0; i--) {
+                    const m = msgs[i];
+                    if (!m || m.role !== "assistant")
+                        continue;
+                    const c = m.content;
+                    const text = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join("\n") : "";
+                    const t = String(text).trim();
+                    if (t)
+                        return t;
+                }
+            }
+            catch { /* fallthrough */ }
+            return String(event?.reply ?? event?.finalMessage ?? event?.text ?? "").trim();
+        }
+        api.on("message_received", (event, ctx) => {
             try {
                 if (!ingestEnabled)
                     return;
-                const sid = String(event?.sessionId ?? event?.sessionKey ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "unknown";
-                const content = String(event?.body ?? event?.text ?? event?.content ?? "").slice(0, 2000);
+                const { sid, domain } = sessionKeysOf(event, ctx);
+                if (!sid) {
+                    logger.warn?.("[memory-engine] ingest: message_received senza sessionKey, messaggio non acquisito");
+                    return;
+                }
+                const content = String(event?.content ?? event?.bodyForAgent ?? event?.body ?? event?.text ?? "").slice(0, 2000);
                 if (!content)
                     return;
                 const arr = buffer.get(sid) ?? [];
-                arr.push({ sessionId: sid, role: "user", content, ts: new Date().toISOString() });
+                arr.push({ sessionId: domain, role: "user", content, ts: new Date().toISOString() });
                 buffer.set(sid, arr);
             }
-            catch { /* never break inbound */ }
+            catch (err) {
+                // never break inbound: diagnostica senza contenuto
+                logger.warn?.("[memory-engine] message_received hook error: " + String(err?.message ?? err));
+            }
         });
-        api.on("agent_end", (event) => {
+        api.on("agent_end", (event, ctx) => {
             try {
                 if (!ingestEnabled)
                     return;
-                const sid = String(event?.sessionId ?? event?.sessionKey ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "unknown";
-                const text = String(event?.reply ?? event?.finalMessage ?? event?.text ?? "").slice(0, 1000);
+                const { sid, domain } = sessionKeysOf(event, ctx);
+                if (!sid) {
+                    logger.warn?.("[memory-engine] ingest: agent_end senza sessionKey, risposta non acquisita");
+                    return;
+                }
+                const text = assistantReplyOf(event).slice(0, 1000);
                 if (!text)
                     return;
                 const arr = buffer.get(sid) ?? [];
-                arr.push({ sessionId: sid, role: "assistant", content: text, ts: new Date().toISOString() });
+                arr.push({ sessionId: domain, role: "assistant", content: text, ts: new Date().toISOString() });
                 buffer.set(sid, arr);
             }
-            catch { /* observe only */ }
+            catch (err) {
+                logger.warn?.("[memory-engine] agent_end hook error: " + String(err?.message ?? err));
+            }
         });
-        function flushSession(sid, sidRaw) {
-            let retention = retentionDays;
+        /** Precedenza retention (fix v4.7.1): config OpenClaw esplicita
+         *  (plugins.entries.memory-engine.config.ingest.retention_days) > plugin_settings
+         *  (tabella SQLite, override runtime) > default 7. */
+        function effectiveRetentionDays() {
+            const cfgDays = Number(ingestCfg.retention_days);
+            if (ingestCfg.retention_days !== undefined && Number.isFinite(cfgDays) && cfgDays > 0)
+                return cfgDays;
             try {
                 me.__db.prepare("CREATE TABLE IF NOT EXISTS plugin_settings (key TEXT PRIMARY KEY, value TEXT)").run();
                 const row = me.__db.prepare("SELECT value FROM plugin_settings WHERE key='retention_days'").get();
                 if (row && Number(row.value) > 0)
-                    retention = Number(row.value);
+                    return Number(row.value);
             }
-            catch { /* fallback config */ }
+            catch (err) {
+                logger.warn?.("[memory-engine] plugin_settings read error: " + String(err?.message ?? err));
+            }
+            return 7;
+        }
+        function flushSession(sid) {
             const db = me.__db;
+            const retention = effectiveRetentionDays();
             const now = Math.floor(Date.now() / 1000);
             const msgs = buffer.get(sid) ?? [];
-            const already = flushedCount.get(sid) ?? 0;
-            if (msgs.length <= already)
+            if (msgs.length === 0)
                 return; // nessun nuovo messaggio: skip
-            const fresh = msgs.slice(already);
+            const domain = "session/" + (msgs[0]?.sessionId || sid); // sessionKey verbatim
+            const fresh = msgs;
             // ingest session_msg atoms (dedup via content hash)
             for (const m of fresh) {
                 const hash = createHash("md5").update(sid + "|" + m.role + "|" + m.content).digest("hex").slice(0, 12);
                 const atomId = "smsg_" + hash;
-                db.prepare("INSERT OR IGNORE INTO atoms (id, type, memory_tier, domain, title, body, confidence, status, source, weight, tags, meta, created_at, updated_at, accessed_at, ttl) VALUES (?,?,?,?,?,?,?,'active','ai',1.0,'[]','{}',?,?,?,?)").run(atomId, "session_msg", "episodic", "session/" + sid, "[" + m.role + "] " + m.content.slice(0, 60), JSON.stringify({ role: m.role, content: m.content, timestamp: m.ts }), 0.7, now, now, now, now + retention * 86400);
+                db.prepare("INSERT OR IGNORE INTO atoms (id, type, memory_tier, domain, title, body, confidence, status, source, weight, tags, meta, created_at, updated_at, accessed_at, ttl) VALUES (?,?,?,?,?,?,?,'active','ai',1.0,'[]','{}',?,?,?,?)").run(atomId, "session_msg", "episodic", domain, "[" + m.role + "] " + m.content.slice(0, 60), JSON.stringify({ role: m.role, content: m.content, timestamp: m.ts }), 0.7, now, now, now, now + retention * 86400);
             }
             // digest from ingested atoms (uses session_msg domain rows)
-            const draft = buildSessionDigest(db, sid, { ocSessionId: sidRaw });
+            const draft = buildSessionDigest(db, domain.slice("session/".length), { ocSessionId: domain.slice("session/".length) });
             if (draft) {
-                db.prepare("INSERT OR REPLACE INTO atoms (id, type, memory_tier, domain, title, body, confidence, status, source, weight, tags, meta, created_at, updated_at, accessed_at, ttl) VALUES (?,?,?,?,?,?,0.7,'active','ai',1.0,'[]','{}',?,?,?,?)").run(draft.id, "session_digest", "episodic", "session/" + sid, draft.title, draft.body, now, now, now, now + retention * 86400);
+                db.prepare("INSERT OR REPLACE INTO atoms (id, type, memory_tier, domain, title, body, confidence, status, source, weight, tags, meta, created_at, updated_at, accessed_at, ttl) VALUES (?,?,?,?,?,?,0.7,'active','ai',1.0,'[]','{}',?,?,?,?)").run(draft.id, "session_digest", "episodic", domain, draft.title, draft.body, now, now, now, now + retention * 86400);
             }
-            flushedCount.set(sid, msgs.length);
-            logger.info?.("[memory-engine] periodic flush session " + sid + " (" + fresh.length + " new msgs, digest " + (draft ? "ok" : "skip") + ")");
+            // ── RAM (fix v4.7.1): libera il buffer dopo la persistenza riuscita.
+            // Dedup per hash contenuto: un eventuale re-ingest dello stesso messaggio è idempotente.
+            buffer.delete(sid);
+            logger.info?.("[memory-engine] periodic flush session " + sid + " (" + fresh.length + " new msgs, digest " + (draft ? "ok" : "skip") + ", retention " + retention + "d)");
         }
         const FLUSH_MS = 60_000;
+        let disposed = false;
+        const flushAll = () => { for (const sid of [...buffer.keys()])
+            flushSession(sid); };
         const timer = setInterval(() => {
             try {
                 // automatic cleanup: expire session atoms whose TTL has passed
@@ -194,16 +257,39 @@ export default definePluginEntry({
                 catch (ttlErr) {
                     logger.warn?.('[memory-engine] TTL UPDATE failed: ' + String(ttlErr));
                 }
-                for (const [sid, arr] of buffer) {
-                    if (arr.length > (flushedCount.get(sid) ?? 0))
-                        flushSession(sid, sid);
-                }
+                flushAll();
             }
             catch (err) {
-                logger.warn?.("[memory-engine] periodic flush error: " + String(err));
+                logger.warn?.("[memory-engine] periodic flush error: " + String(err?.message ?? err));
             }
         }, FLUSH_MS);
         timer.unref?.();
+        // ── Lifecycle (fix v4.7.1): flush finale + cleanup timer a shutdown/reload ──
+        const dispose = () => {
+            if (disposed)
+                return;
+            disposed = true;
+            try {
+                clearInterval(timer);
+            }
+            catch { /* already cleared */ }
+        };
+        api.on("gateway_stop", async () => {
+            try {
+                flushAll();
+            }
+            catch (err) {
+                logger.warn?.("[memory-engine] final flush at gateway_stop error: " + String(err?.message ?? err));
+            }
+            dispose();
+        });
+        api.on("session_end", () => {
+            // flush immediato alla chiusura di una sessione bufferizzata (non distruttivo)
+            try {
+                flushAll();
+            }
+            catch { /* il timer retryerà */ }
+        });
         logger.info?.("[memory-engine] v" + VERSION + " registered: " + defs.length + " tools + ingest " + (ingestEnabled ? "on (retention " + retentionDays + "d)" : "off (enable via config ingest.enabled=true)") + " (" + (FLUSH_MS / 1000) + "s)");
     },
 });

@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-memory-engine",
-  "version": "4.7.0",
+  "version": "4.7.1",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && openclaw plugins build",
@@ -12,6 +12,8 @@
     "dist",
     "!dist/index.test.js",
     "!dist/index.test.d.ts",
+    "!dist/ingest.test.js",
+    "!dist/ingest.test.d.ts",
     "openclaw.plugin.json",
     "README.md",
     "LICENSE",
@@ -40,7 +42,7 @@
     },
     "controlUi": "./src/control-ui.ts"
   },
-  "description": "Native Memory Engine for OpenClaw: 45 memory tools (recall, working set, curator, semantic, backup, learning) + session ingest/digest + Control UI",
+  "description": "Native Memory Engine for OpenClaw: 52 memory tools (recall, working set, curator, semantic, backup, learning) + session ingest/digest + Control UI",
   "license": "MIT",
   "keywords": [
     "openclaw",

@@ -22,7 +22,9 @@ export function registerRulesHook(api: any, me: any, logger?: any): void {
       return {
         prependContext: `REGOLE VINCOLANTI impostate dal proprietario (massima priorita', valgono per tutta la sessione, prevalgono su preferenze e abitudini generiche):\n${lines}`,
       };
-    } catch {
+    } catch (err: any) {
+      // diagnostica senza contenuto (fix v4.7.1): prima l'errore era del tutto silenzioso
+      log.warn?.("[memory-engine] binding rules injection failed: " + String(err?.message ?? err));
       return; // nessuna iniezione se la lettura fallisce
     }
   });

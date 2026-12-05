@@ -1,8 +1,8 @@
 {
   "id": "memory-engine",
   "name": "Memory Engine",
-  "description": "Native Memory Engine: 50 memory tools (binding rules!), session ingest/digest, curator and Control UI.",
-  "version": "4.7.0",
+  "description": "Native Memory Engine: 52 memory tools (binding rules!), session ingest/digest, curator and Control UI.",
+  "version": "4.7.1",
   "configSchema": {
     "type": "object",
     "properties": {
@@ -32,6 +32,21 @@
             "default": true,
             "description": "Use semantic search by default on memory_recall and memory_working_set. True = smarter results (recommended); False = keyword-only (faster, less intelligent). Can be overridden per-call with semantic=true/false."
           }
+        },
+        "additionalProperties": false
+      },
+      "curator": {
+        "type": "object",
+        "description": "Curator tuning (conservative curation pass). All keys optional; values are integers.",
+        "properties": {
+          "max_atoms_per_run": { "type": "integer", "default": 80 },
+          "compact_min_body_chars": { "type": "integer", "default": 1200 },
+          "compact_max_chars": { "type": "integer", "default": 600 },
+          "bond_limit_per_atom": { "type": "integer", "default": 2 },
+          "isolated_limit": { "type": "integer", "default": 40 },
+          "isolated_min_age_days": { "type": "integer", "default": 7 },
+          "isolated_archive_after_days": { "type": "integer", "default": 90 },
+          "stale_after_days": { "type": "integer", "default": 180 }
         },
         "additionalProperties": false
       }

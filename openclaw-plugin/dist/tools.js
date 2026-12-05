@@ -6,7 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { Engine } from "./engine.js";
 import { buildSessionDigest } from "./digest.js";
-export const VERSION = "4.7.0";
+export const VERSION = "4.7.1";
 export function createTools(dbPath) {
     const db = new DatabaseSync(dbPath);
     db.exec('PRAGMA journal_mode=WAL');
@@ -28,7 +28,7 @@ export function createTools(dbPath) {
     const tokens = (a) => Math.max(16, Math.floor((String(a.title || "").length + String(a.snippet || "").length) / 4));
     return {
         __db: db,
-        version: () => ({ version: VERSION, note: "Native Memory Engine plugin: 45 tools + session ingest/digest + curator." }),
+        version: () => ({ version: VERSION, note: "Native Memory Engine plugin: 52 tools + session ingest/digest + curator." }),
         recall: async (query, limit = 5, domain, semantic = false) => {
             const base = engine.recall(query, limit, { domain: domain ?? undefined, semantic: false });
             if (!semantic)

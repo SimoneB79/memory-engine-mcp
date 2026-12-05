@@ -1,6 +1,6 @@
 # Memory Engine — OpenClaw Plugin
 
-Native memory engine for OpenClaw: **45 agent tools**, event-driven session ingest,
+Native memory engine for OpenClaw: **52 agent tools**, event-driven session ingest,
 semantic search, backup/import/export, learning, a conservative curator, and a
 native Control UI page — all in one plugin, no external MCP server.
 
@@ -8,7 +8,7 @@ Successor of the Python `memory-engine` MCP server (same versioning lineage).
 
 ## Features
 
-**45 memory tools:**
+**52 memory tools:** (core, graph, curator, semantic, maintenance, backup, learning, errors, binding rules, session digest)
 - **Core**: recall (FTS + ranking, optional semantic merge), working_set (token-budgeted context pack), remember, get_atom, list_atoms, stats, memory_summary
 - **Knowledge graph**: link, search_graph, contradict, impact, suggest_bonds(+all), find_similar
 - **Curator**: memory_curator_run — conservative maintenance (extractive body_compact, auto-bonds by domain/keyword/pattern, isolated atom classification, promotion and merge candidates). Dry-run by default. memory_cognitive_status for graph health metrics
